@@ -214,6 +214,27 @@ _CSS = """
   .dm-welcome h1 {font-size:3.1rem;}
   .dm-ledger {margin-top:1.25rem;}
 }
+.st-key-caja_movil button {min-height:46px; white-space:normal;}
+.st-key-caja_movil button[data-testid="stBaseButton-secondary"] {
+  color:#3E5034; background:#F7FAF3; border-color:#C8D5BF; border-radius:.8rem;
+  font-weight:650; line-height:1.15; padding:.45rem .55rem;
+}
+.st-key-caja_movil button[data-testid="stBaseButton-secondary"]:hover {
+  background:#E8F0DF; border-color:#69805B; color:#243B29;
+}
+.st-key-caja_movil_ticket button[data-testid="stBaseButton-primary"] {
+  min-height:50px; border-radius:.85rem; font-size:1.04rem;
+}
+.st-key-caja_movil_ticket button[disabled] {opacity:.58;}
+.st-key-caja_movil_ticket [data-testid="stVerticalBlock"] {gap:.4rem;}
+.st-key-caja_movil_ticket .dm-caja-cantidad {margin:0;text-align:center;font-size:1.2rem;font-weight:700;}
+
+@media (max-width:640px) {
+  .st-key-caja_movil [data-testid="stHorizontalBlock"] {flex-wrap:nowrap !important; gap:.45rem;}
+  .st-key-caja_movil [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+    flex:1 1 0 !important; min-width:0 !important; width:0 !important;
+  }
+}
 @media (max-width:640px) {
   .st-key-resumen_principal [data-testid="stHorizontalBlock"],
   .st-key-resumen_secundario [data-testid="stHorizontalBlock"] {

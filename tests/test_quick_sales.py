@@ -1,0 +1,99 @@
+"""Exercise the real Streamlit sales flow with an entirely simulated database."""
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+import unittest
+
+import streamlit as st
+from streamlit.testing.v1 import AppTest
+
+from quick_sales import companion_label, families, options, shortcuts
+
+
+APP = Path(__file__).resolve().parents[1] / "app.py"
+PRODUCTS = {
+    "Café grande": {"tipo":"unidades","rinde":1,"precios":{"Unidad":2700},"ingredientes":{"Harina (kg)":0.01}},
+    "Budín de naranja": {"tipo":"porciones","rinde":8,"precios":{"Porción":1000,"Entero":12000},"ingredientes":{"Harina (kg)":0.8}},
+    "Brownie": {"tipo":"porciones","rinde":8,"precios":{"Porción":2100},"ingredientes":{"Harina (kg)":0.8}},
+}
+
+class FakeDB:
+    def __init__(self):
+        self.writes = []
+        self.reads = 0
+    def table(self, name):
+        assert name == "ventas", name
+        return self
+    def insert(self, row):
+        self.writes.append(row)
+        return self
+    def select(self, *args, **kwargs):
+        self.reads += 1
+        return self
+    def execute(self):
+        return SimpleNamespace(data=[], count=0)
+
+class QuickSalesTests(unittest.TestCase):
+    def test_options(self):
+        prices = options(PRODUCTS | {"Inactivo":{"precios":{"Unidad":0, "Otro":"NaN"}}})
+        self.assertEqual(shortcuts(prices), [("Café grande","Unidad")])
+        self.assertEqual(list(families(prices)), ["Entero","Porción"])
+        self.assertEqual(families(prices)["Porción"], {"Budín de naranja":"Porción"})
+        self.assertEqual(companion_label("Unidad",2,"Budín de naranja","Porción").split(" + ")[0], "Unidad")
+
+    def test_private_sales_form_with_fake_data(self):
+        fake = FakeDB()
+        auth = SimpleNamespace(is_logged_in=True,email="test@example.invalid")
+        src = APP.read_text(encoding="utf-8").replace("email_usuario not in usuarios_autorizados_normalizados", 'email_usuario != "test@example.invalid"')
+        def rows(_,table,*args):
+            if table == "insumos":
+                return [{"nombre":"Harina (kg)","precio":1000}]
+            if table == "productos":
+                return [{"nombre":n,**v} for n,v in PRODUCTS.items()]
+            raise AssertionError(table)
+        with patch.object(st, "user", auth), patch.object(st, "secrets", {"SUPABASE_URL":"mock","SUPABASE_KEY":"mock"}), patch("supabase.create_client", return_value=fake), patch("data_access.fetch_all_rows",side_effect=rows):
+            at = AppTest.from_string(src,default_timeout=30).run()
+            self.assertFalse(at.exception, at.exception)
+            def button(label):
+                return next(b for b in at.button if b.label == label)
+            def widget(widgets,label):
+                return next(w for w in widgets if w.label == label)
+            self.assertEqual(fake.reads,0)
+            widget(at.toggle,"Mostrar historial de ventas").set_value(True).run()
+            self.assertEqual(fake.reads,1)
+            widget(at.toggle,"Mostrar historial de ventas").set_value(False).run()
+            button("Café grande").click().run()
+            self.assertFalse(at.exception, at.exception)
+            self.assertEqual(widget(at.number_input,"Cantidad vendida").value,1)
+            button("Guardar venta").click().run()
+            self.assertFalse(at.exception, at.exception)
+            self.assertEqual(len(fake.writes),1)
+            self.assertEqual(fake.writes[0]["monto_total"],2700)
+            self.assertEqual(fake.writes[0]["costo_total"],10)
+            widget(at.radio,"Cómo elegir el producto").set_value("Budines por gusto").run()
+            self.assertEqual(widget(at.radio,"Presentación del budín").value,"Entero")
+            widget(at.selectbox,"Gusto").select("Budín de naranja").run()
+            self.assertIn("12.000",widget(at.metric,"Total cobrado").value)
+            widget(at.radio,"Presentación del budín").set_value("Porción").run()
+            self.assertIn("1.000",widget(at.metric,"Total cobrado").value)
+            widget(at.radio,"Cómo elegir el producto").set_value("Buscar producto").run()
+            widget(at.selectbox,"Buscar en todo el catálogo").select("Brownie").run()
+            self.assertIn("2.100",widget(at.metric,"Total cobrado").value)
+            widget(at.checkbox,"Sumar otro producto al cobro").check().run()
+            self.assertTrue(button("Guardar venta").proto.disabled)
+            widget(at.selectbox,"Producto adicional").select("Café grande").run()
+            widget(at.checkbox,"Editar total (descuento o precio de promo)").check().run()
+            widget(at.number_input,"Precio total cobrado ($)").set_value(4300.0).run()
+            self.assertIn("4.300",widget(at.metric,"Total cobrado").value)
+            button("Guardar venta").click().run()
+            self.assertFalse(at.exception, at.exception)
+            self.assertEqual(len(fake.writes),2)
+            row = fake.writes[-1]
+            self.assertEqual(row["monto_total"],4300)
+            self.assertEqual(row["costo_total"],110)
+            self.assertIn("Café grande",row["tipo_venta"])
+            self.assertFalse(widget(at.checkbox,"Sumar otro producto al cobro").value)
+            self.assertEqual(fake.reads,1)
+
+if __name__ == "__main__":
+    unittest.main()

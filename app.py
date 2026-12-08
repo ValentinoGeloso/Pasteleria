@@ -12,6 +12,7 @@ from data_access import fetch_all_rows
 from datetime import date as calendar_date
 from decimal import Decimal
 from financial_overview import reporting_sales, cash_overview, money_value
+import quick_sales
 from html import escape
 from dulce_mar_ui import apply_design, render_brand, render_page_header, render_login_intro, style_chart
 
@@ -1305,192 +1306,184 @@ if opcion_menu == "📊 Cargar Venta Diaria":
 
     productos = list(st.session_state.RECETAS.keys())
 
-    venta_form, venta_resumen = st.columns([1.55, 1], gap="large")
-    with venta_form:
-        with st.container(border=True):
-            st.subheader("Detalle de la venta")
-            col1, col2 = st.columns(2)
+    if st.session_state.pop("venta_guardada_rapida", False):
+        for clave in list(st.session_state.keys()):
+            if clave.startswith(("venta_cantidad_", "venta_total_manual_")) or clave in {
+                "venta_otra_fecha", "venta_usar_promo", "venta_modificar_total", "venta_promo_anterior",
+                "venta_promo_cantidad", "venta_promo_producto",
+            }:
+                del st.session_state[clave]
+        st.success("Venta guardada.")
 
-            with col1:
-                fecha_venta = st.date_input("Fecha", value=hoy_argentina(), format="DD/MM/YYYY")
-                prod_sel = selector_producto_agrupado("Producto", "venta_producto")
-                datos_prod = st.session_state.RECETAS[prod_sel]
+    disponibles = quick_sales.options(st.session_state.RECETAS)
+    if not disponibles:
+        st.warning("No hay productos con precio de venta válido.")
+        st.stop()
 
-            with col2:
-                presentaciones = list((datos_prod.get("precios") or {}).keys())
+    rapido = quick_sales.shortcuts(disponibles)
+    budines_venta = quick_sales.families(disponibles)
+    st.subheader("Venta rápida")
+    if rapido:
+        for i in range(0, len(rapido), 2):
+            columnas = st.columns(2)
+            for (nombre, pres), col in zip(rapido[i:i+2], columnas):
+                if col.button(nombre, key=f"rapida_{nombre}", width="stretch"):
+                    st.session_state["venta_rapida_modo"] = "Atajo"
+                    st.session_state["venta_rapida_atajo"] = (nombre, pres)
 
-                if not presentaciones:
-                    st.error("Este producto no tiene presentaciones/precios.")
-                    st.stop()
+    modos = ["Buscar producto"]
+    if budines_venta:
+        modos.insert(0, "Budines por gusto")
+    if rapido:
+        modos.insert(0, "Atajo")
+    if st.session_state.get("venta_rapida_modo") not in modos:
+        st.session_state["venta_rapida_modo"] = "Buscar producto"
+    modo_venta_rapida = st.radio("Cómo elegir el producto", modos, horizontal=True, key="venta_rapida_modo")
+    if modo_venta_rapida == "Atajo":
+        elegido = st.session_state.get("venta_rapida_atajo")
+        if elegido not in rapido:
+            st.info("Tocá uno de los productos de arriba.")
+            prod_sel, sugerida = None, None
+        else:
+            prod_sel, sugerida = elegido
+    elif modo_venta_rapida == "Budines por gusto":
+        formato = st.radio("Presentación del budín", list(budines_venta), horizontal=True, key="venta_budin_formato")
+        mapa_gustos = budines_venta[formato]
+        prod_sel = st.selectbox("Gusto", sorted(mapa_gustos, key=quick_sales.key), key="venta_budin_gusto", index=None, placeholder="Elegí el gusto")
+        sugerida = mapa_gustos.get(prod_sel)
+    else:
+        prod_sel = st.selectbox("Buscar en todo el catálogo", sorted(disponibles, key=quick_sales.key), index=None, placeholder="Escribí o elegí un producto", key="venta_buscar_prod")
+        sugerida = quick_sales.default_presentation(disponibles[prod_sel]) if prod_sel else None
 
-                tipo_presentacion = st.selectbox("Presentación", presentaciones)
-                cantidad = st.number_input(
-                    "Cantidad vendida",
-                    min_value=1,
-                    value=1,
-                    step=1,
-                )
-
-            # ---------------- PROMO CAFÉ + BUDÍN ----------------
-            cant_budin_promo = 0
-            budin_sel_promo = None
-            precio_extra_budin = 0.0
-
-            if "Cafe" in prod_sel:
-                st.markdown("---")
-                agregar_promo = st.checkbox(
-                    'Agregar porción de Budín promocional a $750'
-                )
-
-                if agregar_promo:
-                    budines_disponibles = [
-                        p for p in productos
-                        if "Budin" in p or "Budín" in p
-                    ]
-
-                    if budines_disponibles:
-                        colb1, colb2 = st.columns(2)
-
-                        with colb1:
-                            budin_sel_promo = st.selectbox(
-                                "Gusto del budín",
-                                budines_disponibles,
-                            )
-
-                        with colb2:
-                            cant_budin_promo = st.number_input(
-                                "Porciones de budín",
-                                min_value=1,
-                                value=1,
-                                step=1,
-                            )
-
-                        precio_extra_budin = cant_budin_promo * 750.0
-
-            precio_base = numero(
-                datos_prod["precios"].get(tipo_presentacion), 0.0
-            ) * cantidad
-
-            precio_total_sugerido = precio_base + precio_extra_budin
-
-            precio_cobrado = st.number_input(
-                "Precio total cobrado ($)",
-                min_value=0.0,
-                value=float(precio_total_sugerido),
-                step=100.0,
-            )
-
-    with venta_resumen:
-        with st.container(border=True, key="venta_resumen"):
-            st.subheader("Resumen de la venta")
-            # ---------------- COSTO ----------------
-            costo_total_venta, faltantes = calcular_costo_presentacion(
-                prod_sel,
-                tipo_presentacion,
-                cantidad,
-            )
-
-            if faltantes:
-                st.error(
-                    "No se puede calcular el costo correctamente porque faltan "
-                    f"estos insumos: {', '.join(faltantes)}"
-                )
-                costo_total_venta = 0.0
-
-            faltantes_venta = list(faltantes)
-            faltantes_budin = []
-
-            if cant_budin_promo > 0 and budin_sel_promo:
-                _, costo_u_budin, faltantes_budin = calcular_costo_receta(
-                    budin_sel_promo
-                )
-
-                if faltantes_budin:
-                    faltantes_venta.extend(
-                        [f"{budin_sel_promo}: {x}" for x in faltantes_budin]
-                    )
-                    st.error(
-                        "La promo tiene insumos faltantes: "
-                        + ", ".join(faltantes_budin)
-                    )
+    if prod_sel is not None:
+        venta_form, venta_resumen = st.columns([1.45, 1], gap="large")
+        with venta_form:
+            with st.container(border=True):
+                etiquetas = list(disponibles[prod_sel])
+                if modo_venta_rapida == "Budines por gusto" or len(etiquetas) == 1:
+                    tipo_presentacion = sugerida
+                    st.caption(f"{prod_sel} · {tipo_presentacion}")
                 else:
-                    costo_total_venta += costo_u_budin * cant_budin_promo
-
-            margen_bruto = precio_cobrado - costo_total_venta
-            margen_pct = (
-                margen_bruto / precio_cobrado * 100
-                if precio_cobrado > 0
-                else 0
-            )
-
-            st.caption(f"{cantidad} × {tipo_presentacion}")
-            st.metric("Total cobrado", dinero(precio_cobrado))
-            st.divider()
-            st.markdown(
-                '<div class="dm-receipt-row"><span>Costo directo</span>'
-                f'<strong>{escape(dinero(costo_total_venta))}</strong></div>'
-                '<div class="dm-receipt-row dm-receipt-margin"><span>Margen bruto</span>'
-                f'<strong>{escape(dinero(margen_bruto))}</strong></div>',
-                unsafe_allow_html=True,
-            )
-
-            st.caption(
-                f"Margen sobre venta: **{margen_pct:.1f}%**. "
-                "Esto todavía no descuenta gas, electricidad u otros gastos generales."
-            )
-
-            if st.button(
-                "Guardar venta",
-                type="primary",
-                width="stretch",
-            ):
-                try:
-                    if faltantes_venta:
-                        st.error(
-                            "Corregí los insumos faltantes antes de guardar: "
-                            + ", ".join(faltantes_venta)
-                        )
-                        st.stop()
-
-                    presentacion_final = tipo_presentacion
-
-                    if cant_budin_promo > 0 and budin_sel_promo:
-                        gusto_corto = (
-                            budin_sel_promo
-                            .replace("Budin de ", "")
-                            .replace("Budín de ", "")
-                            .replace("Budin ", "")
-                            .replace("Budín ", "")
-                        )
-                        presentacion_final += (
-                            f" + {cant_budin_promo}x Budín "
-                            f"{gusto_corto} (Promo $750)"
+                    tipo_presentacion = st.selectbox("Presentación", etiquetas, index=etiquetas.index(sugerida), key=f"venta_presentacion_{prod_sel}")
+                cantidad = st.number_input("Cantidad vendida", min_value=1, value=1, step=1, key=f"venta_cantidad_{prod_sel}_{tipo_presentacion}")
+                precio_base = disponibles[prod_sel][tipo_presentacion] * int(cantidad)
+                fecha_venta = hoy_argentina()
+                complemento = None
+                precio_extra = Decimal("0")
+                promo_incompleta = False
+                with st.expander("Más opciones: fecha, descuento o promo"):
+                    if st.checkbox("Cambiar fecha", key="venta_otra_fecha"):
+                        fecha_venta = st.date_input("Fecha", value=hoy_argentina(), format="DD/MM/YYYY")
+                    if st.checkbox("Sumar otro producto al cobro", key="venta_usar_promo"):
+                        otro = st.selectbox("Producto adicional", sorted(disponibles, key=quick_sales.key), index=None, key="venta_promo_producto")
+                        promo_incompleta = otro is None
+                        if otro is not None:
+                            lista = list(disponibles[otro])
+                            pres_otro = st.selectbox("Presentación adicional", lista, key=f"venta_promo_pres_{otro}")
+                            cant_otro = st.number_input("Cantidad adicional", min_value=1, value=1, step=1, key="venta_promo_cantidad")
+                            complemento = (otro, pres_otro, int(cant_otro))
+                            precio_extra = disponibles[otro][pres_otro] * int(cant_otro)
+                            if quick_sales.key(prod_sel).startswith("cafe ") and quick_sales.key(otro).startswith("budin ") and quick_sales.key(pres_otro) == "porcion":
+                                if st.checkbox("Usar la promo anterior: $750 por porción", key="venta_promo_anterior"):
+                                    precio_extra = Decimal("750") * int(cant_otro)
+                    precio_total_sugerido = precio_base + precio_extra
+                    precio_cobrado = float(precio_total_sugerido)
+                    if st.checkbox("Editar total (descuento o precio de promo)", key="venta_modificar_total"):
+                        precio_cobrado = st.number_input(
+                            "Precio total cobrado ($)", min_value=0.0, value=float(precio_total_sugerido), step=0.01,
+                            key=f"venta_total_manual_{prod_sel}_{tipo_presentacion}_{cantidad}_{complemento}_{precio_total_sugerido}",
                         )
 
-                    # Se mantiene "ganancia_limpia" por compatibilidad con la
-                    # tabla existente. Desde esta versión representa margen bruto.
-                    registro = {
-                        "fecha": str(fecha_venta),
-                        "producto": prod_sel,
-                        "cantidad": int(cantidad),
-                        "tipo_venta": presentacion_final,
-                        "monto_total": float(precio_cobrado),
-                        "costo_total": float(costo_total_venta),
-                        "ganancia_limpia": float(margen_bruto),
-                    }
+        with venta_resumen:
+            with st.container(border=True, key="venta_resumen"):
+                st.subheader("Resumen de la venta")
+                # ---------------- COSTO ----------------
+                costo_total_venta, faltantes = calcular_costo_presentacion(
+                    prod_sel,
+                    tipo_presentacion,
+                    cantidad,
+                )
 
-                    supabase.table("ventas").insert(registro).execute()
-
-                    st.success(
-                        f"Venta guardada. Margen bruto: {dinero(margen_bruto)}"
+                if faltantes:
+                    st.error(
+                        "No se puede calcular el costo correctamente porque faltan "
+                        f"estos insumos: {', '.join(faltantes)}"
                     )
-                    st.rerun()
+                    costo_total_venta = 0.0
 
-                except Exception as err:
-                    st.error(f"No se pudo guardar la venta: {err}")
+                faltantes_venta = list(faltantes)
+                if complemento:
+                    otro, pres_otro, cant_otro = complemento
+                    costo_extra, faltantes_extra = calcular_costo_presentacion(otro, pres_otro, cant_otro)
+                    faltantes_venta.extend(f"{otro}: {insumo}" for insumo in faltantes_extra)
+                    costo_total_venta += costo_extra
+                    st.caption(f"Incluye {cant_otro} × {otro} · {pres_otro}")
+
+                margen_bruto = precio_cobrado - costo_total_venta
+                margen_pct = (
+                    margen_bruto / precio_cobrado * 100
+                    if precio_cobrado > 0
+                    else 0
+                )
+
+                st.caption(f"{cantidad} × {tipo_presentacion}")
+                st.metric("Total cobrado", dinero(precio_cobrado))
+                st.divider()
+                st.markdown(
+                    '<div class="dm-receipt-row"><span>Costo directo</span>'
+                    f'<strong>{escape(dinero(costo_total_venta))}</strong></div>'
+                    '<div class="dm-receipt-row dm-receipt-margin"><span>Margen bruto</span>'
+                    f'<strong>{escape(dinero(margen_bruto))}</strong></div>',
+                    unsafe_allow_html=True,
+                )
+
+                st.caption(
+                    f"Margen sobre venta: **{margen_pct:.1f}%**. "
+                    "Esto todavía no descuenta gas, electricidad u otros gastos generales."
+                )
+
+                if st.button(
+                    "Guardar venta",
+                    type="primary",
+                    width="stretch",
+                    disabled=promo_incompleta,
+                ):
+                    try:
+                        if faltantes_venta:
+                            st.error(
+                                "Corregí los insumos faltantes antes de guardar: "
+                                + ", ".join(faltantes_venta)
+                            )
+                            st.stop()
+
+                        presentacion_final = tipo_presentacion
+
+                        if complemento:
+                            otro, pres_otro, cant_otro = complemento
+                            presentacion_final = quick_sales.companion_label(tipo_presentacion, cant_otro, otro, pres_otro)
+
+                        # Se mantiene "ganancia_limpia" por compatibilidad con la
+                        # tabla existente. Desde esta versión representa margen bruto.
+                        registro = {
+                            "fecha": str(fecha_venta),
+                            "producto": prod_sel,
+                            "cantidad": int(cantidad),
+                            "tipo_venta": presentacion_final,
+                            "monto_total": float(precio_cobrado),
+                            "costo_total": float(costo_total_venta),
+                            "ganancia_limpia": float(margen_bruto),
+                        }
+
+                        supabase.table("ventas").insert(registro).execute()
+
+                        st.session_state["venta_guardada_rapida"] = True
+                        st.rerun()
+
+                    except Exception as err:
+                        st.error(f"No se pudo guardar la venta: {err}")
 
 
-    with st.expander("Historial de ventas", expanded=False):
+    if st.toggle("Mostrar historial de ventas", key="venta_historial_visible"):
         # ---------------- HISTORIAL ----------------
         st.caption("Se muestran 50 ventas por página. El resto permanece guardado en Supabase.")
 
@@ -2071,13 +2064,15 @@ elif opcion_menu == "📈 Dashboard":
 
         with st.container(border=True, key="resumen_principal"):
             k1, k2, k3 = st.columns(3)
-            k1.metric("Cobrado", dinero(caja["collected"]), help="Ventas cobradas al momento más pagos de cuentas recibidos en el período seleccionado.")
-            k2.metric("Saldo por cobrar", dinero(caja["outstanding"]), help="Todas las deudas todavía pendientes a la fecha Hasta, incluso si se originaron antes del período.")
-            k3.metric("Cobrado + pendiente", dinero(caja["collected_plus_outstanding"]), help="Proyección: lo cobrado en el período más las deudas pendientes. No es dinero disponible ni ganancia.")
-        st.caption(f"Cobros del período y saldo pendiente al {hasta:%d/%m/%Y}. El total proyectado supone cobrar todas esas deudas.")
+            k1.metric("Ventas del período", dinero(facturacion), help="Vendidas al contado o a cuenta. Los pagos posteriores no se suman como ventas.")
+            k2.metric("Cobros del período", dinero(caja["collected"]), help="Ventas cobradas al momento más pagos de cuentas recibidos en el período seleccionado.")
+            k3.metric("Saldo por cobrar al cierre", dinero(caja["outstanding"]), help="Deudas pendientes a la fecha Hasta, incluso las originadas antes del período.")
+        st.caption(f"El saldo es al {hasta:%d/%m/%Y}. Las ventas y los cobros corresponden al período elegido.")
+        with st.expander("Ver cobros más saldo pendiente"):
+            st.write(f"Cobros del período + saldo al cierre: {dinero(caja['collected_plus_outstanding'])}.")
+            st.caption("Es una referencia si se cobran todos los saldos; no es facturación, ganancia ni dinero disponible.")
         with st.container(key="resumen_secundario"):
-            k4, k5, k6, k7 = st.columns(4)
-            k4.metric("Ventas del período", dinero(facturacion), help="Ventas cobradas y productos vendidos a cuenta. Los pagos de cuentas no vuelven a sumarse como ventas.")
+            k5, k6, k7 = st.columns(3)
             k5.metric("Costo directo", dinero(costo_directo))
             k6.metric("Margen bruto", dinero(margen_bruto_total))
             k7.metric("Resultado operativo", dinero(resultado_operativo), help="Margen de las ventas del período, incluidas las ventas a cuenta, menos gastos y mermas registrados. No equivale al efectivo disponible.")
@@ -2380,19 +2375,9 @@ elif opcion_menu == "🏷️ Productos y Recetas":
                 step=50.0,
             )
 
-            p_media = st.number_input(
-                "Precio Media Docena (6u)",
-                min_value=0.0,
-                value=0.0,
-                step=100.0,
-            )
-
-            p_docena = st.number_input(
-                "Precio Docena (12u)",
-                min_value=0.0,
-                value=0.0,
-                step=100.0,
-            )
+            with st.expander("Otras presentaciones (opcional)"):
+                p_media = st.number_input("Precio Media Docena (6u)", min_value=0.0, value=0.0, step=100.0)
+                p_docena = st.number_input("Precio Docena (12u)", min_value=0.0, value=0.0, step=100.0)
 
         st.markdown("---")
         st.subheader('Ingredientes')

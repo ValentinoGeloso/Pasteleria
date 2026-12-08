@@ -21,7 +21,12 @@ class FakeDB:
     def __init__(self):
         self.writes = []
         self.reads = 0
+        self.preferences = None
     def table(self, name):
+        if name == "caja_atajos":
+            if self.preferences is None:
+                raise RuntimeError("Tabla ausente")
+            return self.preferences
         assert name == "ventas", name
         return self
     def insert(self, row):
@@ -49,7 +54,11 @@ class QuickSalesTests(unittest.TestCase):
             if table == "insumos":
                 return [{"nombre":"Harina (kg)","precio":1000}]
             if table == "productos":
-                return [{"nombre":n,**v} for n,v in PRODUCTS.items()]
+                catalog = PRODUCTS | {
+                    "Café chico": PRODUCTS["Café grande"],
+                    "Budín de limón": PRODUCTS["Brownie"],
+                }
+                return [{"nombre":n,**v} for n,v in catalog.items()]
             raise AssertionError(table)
         with patch.object(st, "user", auth), patch.object(st, "secrets", {"SUPABASE_URL":"mock","SUPABASE_KEY":"mock"}), patch("supabase.create_client", return_value=fake), patch("data_access.fetch_all_rows",side_effect=rows):
             at = AppTest.from_string(src,default_timeout=30).run()
@@ -64,6 +73,25 @@ class QuickSalesTests(unittest.TestCase):
             widget(at.toggle,"Mostrar historial de ventas").set_value(False).run()
             def fast_save():
                 return next(b for b in at.button if b.label.startswith("Guardar venta ·"))
+            widget(at.toggle, "Administrar atajos").set_value(True).run()
+            self.assertTrue(any("configuración compartida" in w.value for w in at.warning))
+            self.assertFalse(any(b.label == "Guardar atajos compartidos" for b in at.button))
+            widget(at.toggle, "Administrar atajos").set_value(False).run()
+            tiles = [b.label for b in at.button if (b.key or "").startswith(("caja_frecuente_", "caja_familia_"))]
+            self.assertEqual(tiles, ["Café grande", "Café chico", "Budines"])
+            button("Budines").click().run()
+            widget(at.selectbox, "Gusto del budín").select("Budín de naranja").run()
+            self.assertEqual(widget(at.radio, "Presentación").value, "Entero")
+            widget(at.radio, "Presentación").set_value("Porción").run()
+            button("+").click().run()
+            self.assertIn("2.000", fast_save().label)
+            widget(at.selectbox, "Gusto del budín").select("Budín de limón").run()
+            self.assertEqual(widget(at.radio, "Presentación").options, ["Porción"])
+            self.assertIn("2.100", fast_save().label)
+            fast_save().click().run()
+            self.assertEqual((fake.writes[-1]["producto"], fake.writes[-1]["tipo_venta"]),
+                             ("Budín de limón", "Porción"))
+            self.assertFalse(any(b.key == "caja_movil_guardar" for b in at.button))
             button("Café grande").click().run()
             self.assertFalse(at.exception, at.exception)
             one_cafe = fast_save().label
@@ -75,9 +103,9 @@ class QuickSalesTests(unittest.TestCase):
             self.assertEqual(fast_save().label,one_cafe)
             fast_save().click().run()
             self.assertFalse(at.exception, at.exception)
-            self.assertEqual(len(fake.writes),1)
-            self.assertEqual(fake.writes[0]["monto_total"],2700)
-            self.assertEqual(fake.writes[0]["costo_total"],10)
+            self.assertEqual(len(fake.writes),2)
+            self.assertEqual(fake.writes[-1]["monto_total"],2700)
+            self.assertEqual(fake.writes[-1]["costo_total"],10)
             self.assertFalse(any(b.label.startswith("Guardar venta ·") for b in at.button))
             widget(at.toggle,"Buscar o ver todos los productos").set_value(True).run()
             widget(at.text_input,"Buscar producto por nombre").set_value("BUDIN naranja").run()
@@ -105,13 +133,37 @@ class QuickSalesTests(unittest.TestCase):
             self.assertIn("4.300",widget(at.metric,"Total cobrado").value)
             button("Guardar venta").click().run()
             self.assertFalse(at.exception, at.exception)
-            self.assertEqual(len(fake.writes),3)
+            self.assertEqual(len(fake.writes),4)
             row = fake.writes[-1]
             self.assertEqual(row["monto_total"],4300)
             self.assertEqual(row["costo_total"],110)
             self.assertIn("Café grande",row["tipo_venta"])
             self.assertFalse(widget(at.checkbox,"Sumar otro producto al cobro").value)
             self.assertEqual(fake.reads,1)
+
+            from unittest.mock import MagicMock
+            prefs = fake.preferences = MagicMock()
+            read = prefs.select.return_value.eq.return_value.execute
+            read.return_value = SimpleNamespace(data=[])
+            desired = ["familia:budines", "producto:Café chico"]
+            def insert_pref(row):
+                self.assertEqual(row, {"id": 1, "revision": 1, "atajos": desired})
+                read.return_value = SimpleNamespace(data=[row])
+                return SimpleNamespace(execute=lambda: SimpleNamespace(data=[row]))
+            prefs.insert.side_effect = insert_pref
+            widget(at.toggle, "Administrar atajos").set_value(True).run()
+            at.multiselect(key="caja_editor_lista").set_value(desired).run()
+            button("Guardar atajos compartidos").click().run()
+            self.assertFalse(at.exception, at.exception)
+            self.assertEqual([b.label for b in at.button if (b.key or "").startswith(
+                ("caja_familia_", "caja_frecuente_"))], ["Budines", "Café chico"])
+            read.return_value = SimpleNamespace(data=[{"revision": 2, "atajos": []}])
+            at.run()
+            self.assertTrue(button("Guardar atajos compartidos").proto.disabled)
+            read.return_value = SimpleNamespace(data=[{"revision": 3, "atajos": desired * 2}])
+            at.run()
+            self.assertTrue(any("configuración compartida" in w.value for w in at.warning))
+            self.assertTrue(any(b.label == "Café grande" for b in at.button))
 
 if __name__ == "__main__":
     unittest.main()

@@ -1314,10 +1314,57 @@ if opcion_menu == "📊 Cargar Venta Diaria":
         st.warning("No hay productos con precio de venta válido.")
         st.stop()
 
-    rapido = quick_sales.shortcuts(disponibles)
     budines_venta = quick_sales.families(disponibles)
 
+    nombres_budines = {nombre for gustos in budines_venta.values() for nombre in gustos}
+    cafes = [
+        (nombre, quick_sales.selling_presentation(nombre, disponibles[nombre]))
+        for tamano in ("cafe grande", "cafe chico")
+        for nombre in disponibles if quick_sales.key(nombre) == tamano
+    ]
+    otros = [item for item in quick_sales.shortcuts(disponibles)
+             if item not in cafes and item[0] not in nombres_budines]
+    # None representa el selector de familia; nunca se guarda como producto.
+    rapido = cafes + ([None] if nombres_budines else []) + otros
+
+    # Identificadores distintos para la familia y los nombres exactos del catálogo.
+    grupo_budines = "familia:budines"
+    opciones_atajos = {"producto:" + n: (n, quick_sales.selling_presentation(n, disponibles[n]))
+                       for n in disponibles if n not in nombres_budines}
+    if nombres_budines:
+        opciones_atajos[grupo_budines] = None
+    ids_predeterminados = [grupo_budines if item is None else "producto:" + item[0] for item in rapido]
+    ids_guardados = ids_predeterminados
+    revision_atajos = 0
+    preferencias_disponibles = False
+    if not modo_invitado:
+        try:
+            filas = supabase.table("caja_atajos").select("revision,atajos").eq("id", 1).execute().data
+            if filas:
+                fila = filas[0]
+                valores = fila["atajos"]
+                if (not isinstance(valores, list) or not all(isinstance(v, str) for v in valores)
+                        or len(set(valores)) != len(valores) or not isinstance(fila["revision"], int)
+                        or fila["revision"] < 1):
+                    raise ValueError("Preferencias inválidas")
+                revision_atajos = fila["revision"]
+                ids_guardados = valores
+            preferencias_disponibles = True
+        except Exception:
+            pass  # El ticket sigue disponible si la configuración no se puede leer.
+    rapido = [opciones_atajos[v] for v in ids_guardados if v in opciones_atajos]
+
+    def abrir_budines():
+        st.session_state["caja_budines_abiertos"] = True
+        st.session_state.pop("caja_budin_gusto", None)
+        st.session_state.pop("caja_movil_seleccion", None)
+        st.session_state["caja_movil_cantidad"] = 1
+
+    def reiniciar_cantidad_budin():
+        st.session_state["caja_movil_cantidad"] = 1
+
     def elegir_caja(item):
+        st.session_state["caja_budines_abiertos"] = False
         st.session_state["caja_movil_seleccion"] = item
         st.session_state["caja_movil_cantidad"] = 1
 
@@ -1333,12 +1380,29 @@ if opcion_menu == "📊 Cargar Venta Diaria":
         for i in range(0, len(rapido), 2):
             columnas = st.columns(2, gap="small")
             for item, col in zip(rapido[i:i+2], columnas):
+                if item is None:
+                    col.button("Budines", key="caja_familia_budines", width="stretch", on_click=abrir_budines)
+                    continue
                 nombre, pres = item
                 col.button(
                     quick_sales.tile_label(nombre, pres, disponibles[nombre]),
                     key=f"caja_frecuente_{nombre}", width="stretch",
                     on_click=elegir_caja, args=(item,),
                 )
+
+        selector_budines = st.session_state.get("caja_budines_abiertos") and nombres_budines
+        if selector_budines:
+            gusto = st.selectbox("Gusto del budín", sorted(nombres_budines, key=quick_sales.key),
+                                 index=None, placeholder="Elegí un gusto", key="caja_budin_gusto",
+                                 on_change=reiniciar_cantidad_budin)
+            if gusto:
+                formatos = sorted(disponibles[gusto], key=lambda p: (
+                    not quick_sales.key(p).startswith("entero"), quick_sales.key(p)))
+                presentacion = st.radio("Presentación", formatos, horizontal=True,
+                                        key=f"caja_budin_formato_{gusto}")
+                st.session_state["caja_movil_seleccion"] = (gusto, presentacion)
+            else:
+                st.session_state.pop("caja_movil_seleccion", None)
 
         seleccionado = st.session_state.get("caja_movil_seleccion")
         if seleccionado and seleccionado[1] in disponibles.get(seleccionado[0], {}):
@@ -1369,14 +1433,15 @@ if opcion_menu == "📊 Cargar Venta Diaria":
                     except Exception:
                         st.error("No se pudo confirmar la venta. Revisá Historial antes de volver a intentar.")
                     else:
+                        st.session_state["caja_budines_abiertos"] = False
                         st.session_state.pop("caja_movil_seleccion", None)
                         st.session_state["venta_guardada_rapida"] = True
                         st.rerun()
-                if nombre in budines_venta.get("Entero", {}) and nombre in budines_venta.get("Porción", {}):
+                if not selector_budines and nombre in budines_venta.get("Entero", {}) and nombre in budines_venta.get("Porción", {}):
                     alterna = "Porción" if pres == budines_venta["Entero"][nombre] else "Entero"
                     st.button(f"Cambiar a {alterna.lower()}", key="caja_movil_presentacion",
                               on_click=cambiar_presentacion_caja, args=((nombre, budines_venta[alterna][nombre]),))
-                elif len(disponibles[nombre]) > 1:
+                elif not selector_budines and len(disponibles[nombre]) > 1:
                     with st.popover("Cambiar presentación"):
                         for alternativa in disponibles[nombre]:
                             if alternativa != pres:
@@ -1399,6 +1464,41 @@ if opcion_menu == "📊 Cargar Venta Diaria":
                         key=f"caja_catalogo_{nombre}", width="stretch",
                         on_click=elegir_caja, args=(item,),
                     )
+
+    if not modo_invitado and st.toggle("Administrar atajos", key="caja_editar_atajos"):
+        if not preferencias_disponibles:
+            st.warning("La configuración compartida no está disponible. Se usan los atajos predeterminados.")
+        else:
+            def etiqueta_atajo(valor):
+                return "Budines" if valor == grupo_budines else valor.removeprefix("producto:")
+
+            # Fijar la revisión al abrir el editor evita pisar cambios de otro equipo.
+            if "caja_editor_revision" not in st.session_state:
+                st.session_state["caja_editor_revision"] = revision_atajos
+                st.session_state["caja_editor_lista"] = [v for v in ids_guardados if v in opciones_atajos]
+            elegidos = st.multiselect("Atajos en orden de aparición", list(opciones_atajos),
+                                      format_func=etiqueta_atajo, key="caja_editor_lista",
+                                      help="Quitá un atajo y volvé a agregarlo para moverlo al final.")
+            base = st.session_state["caja_editor_revision"]
+            if base != revision_atajos:
+                st.warning("Otro equipo cambió los atajos. Cerrá y volvé a abrir el editor para actualizarlos.")
+            if st.button("Guardar atajos compartidos", disabled=base != revision_atajos):
+                try:
+                    if len(set(elegidos)) != len(elegidos) or any(v not in opciones_atajos for v in elegidos):
+                        raise ValueError("Selección inválida")
+                    tabla = supabase.table("caja_atajos")
+                    cambios = {"revision": base + 1, "atajos": elegidos}
+                    consulta = (tabla.update(cambios).eq("id", 1).eq("revision", base)
+                                if base else tabla.insert({"id": 1, **cambios}))
+                    if not consulta.execute().data:
+                        raise ValueError("Conflicto de revisión")
+                except Exception:
+                    st.error("No se confirmó el guardado. Cerrá y volvé a abrir el editor para revisar los atajos.")
+                else:
+                    st.session_state["caja_editor_revision"] = base + 1
+                    st.rerun()
+    else:
+        st.session_state.pop("caja_editor_revision", None)
 
     if st.toggle("Venta con más opciones (gustos, fecha, descuento o promo)", key="caja_movil_detalle"):
         modos = ["Buscar producto"]
